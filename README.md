@@ -2,6 +2,13 @@
 
 Linux fan control, 2.4" LCD monitor, motherboard case-fan curve, and Ubuntu top-bar tray widget for the **MSI MEG CoreLiquid S360** AIO cooler.
 
+## Why this exists
+
+As far as we know, MSI does not provide a native Linux driver, LCD controller, or desktop monitoring widget for the MEG CoreLiquid S360, and mainstream Linux tools (such as `liquidctl` and the in-kernel `nct6683` driver) do not support the S360's USB devices (`0DB0:6A05` / `0DB0:9BA6`) or writable PWM fan control on MSI NCT6687D motherboards out of the box. This project was created to bridge that gap on Ubuntu/Linux.
+
+> [!WARNING]
+> **Use at your own risk.** This software directly controls hardware cooling components (AIO pump, radiator fans, and motherboard case fans) and communicates with reverse-engineered, undocumented USB-HID interfaces and motherboard Super I/O registers. Firmware differences, bugs, or misconfiguration could result in incorrect fan/pump speeds, overheating, or hardware damage. Monitor your temperatures when first testing, and note that this software is provided **"AS IS"** without warranty of any kind (see [LICENSE](LICENSE)).
+
 ## Components
 
 - **`s360d.py`** (`/usr/local/bin/s360d`, `s360d.service`):
@@ -16,7 +23,7 @@ Linux fan control, 2.4" LCD monitor, motherboard case-fan curve, and Ubuntu top-
 
 - The S360 controller has **no feed timeout** (if feeding stops, duties freeze at the last fed temperature). On exit or crash, `ExecStopPost=/usr/local/bin/s360d --safe` switches the AIO to mode `4` (constant, pump 100%) and hands the case-fan header back to BIOS automatic control.
 - The `nct6687` kernel driver's 15-second `fan_control_watchdog` automatically restores BIOS fan control even if userspace freezes.
-- Protocol reference: [immortalbob/msi-coreliquid-s360-protocol](https://github.com/immortalbob/msi-coreliquid-s360-protocol). Commands documented as unsafe/reset/flash are never sent.
+- Commands documented in the protocol reference as unsafe (MCU reset, ISP/bootloader mode, file deletion, factory test modes, or LCD pause) are never sent.
 
 ## Prerequisites (Ubuntu)
 
@@ -53,3 +60,18 @@ Edit `ExecStart` in `systemd/s360d.service` (then re-run `./install.sh`):
 ```bash
 ./uninstall.sh
 ```
+
+## Credits & Acknowledgments
+
+All code in this repository was written from scratch, building on the reverse-engineering, protocol documentation, and open-source drivers created by the community:
+
+- **[immortalbob/msi-coreliquid-s360-protocol](https://github.com/immortalbob/msi-coreliquid-s360-protocol)** — comprehensive USB-HID protocol documentation for both the S360 cooler controller (`0DB0:6A05`) and 2.4" LCD (`0DB0:9BA6`), including telemetry layouts and safety warnings.
+- **[liquidctl](https://github.com/liquidctl/liquidctl)** & **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** — foundational MSI `0xD0` cooler controller protocol and slot mapping research.
+- **[sarzeaud/coreliquid_driver](https://github.com/sarzeaud/coreliquid_driver)** — prior Linux S360 fan-mode daemon demonstrating `0xD0` mode and CPU temperature feeding under Linux.
+- **[Fred78290/nct6687d](https://github.com/Fred78290/nct6687d)** — out-of-tree Linux kernel driver enabling writable PWM fan control and `fan_control_watchdog` on MSI Nuvoton NCT6687D Super I/O chips.
+
+*Disclaimer: This is an independent community project and is not affiliated with, endorsed by, or supported by MSI (Micro-Star International Co., Ltd.).*
+
+## License
+
+Licensed under the [MIT License](LICENSE).
