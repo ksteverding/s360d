@@ -1,0 +1,13 @@
+[Unit]
+Description=MSI MEG CoreLiquid S360 top-bar status widget
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/s360-tray
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

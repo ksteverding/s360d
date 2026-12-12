@@ -1,0 +1,55 @@
+# s360d
+
+Linux fan control, 2.4" LCD monitor, motherboard case-fan curve, and Ubuntu top-bar tray widget for the **MSI MEG CoreLiquid S360** AIO cooler.
+
+## Components
+
+- **`s360d.py`** (`/usr/local/bin/s360d`, `s360d.service`):
+  - **AIO Controller (`0DB0:6A05`, `hidraw`)**: sets the firmware fan curve (`smart` by default), feeds live CPU package temperature every second, and reads pump/radiator/cap-fan RPM and liquid temperature.
+  - **2.4" LCD (`0DB0:9BA6`, `libusb`)**: drives the built-in hardware monitor page with live CPU, GPU, liquid, and pump telemetry plus clock sync.
+  - **Case Fans (`nct6687` hwmon)**: drives motherboard PWM header `pwm3` from `max(curve(liquid °C), curve(GPU watts))` with fast ramp-up (`5%/s`) and smooth ramp-down (`1%/s`).
+  - **Telemetry export**: writes atomic JSON snapshots every second to `/run/s360d/status.json` (tmpfs).
+- **`s360-tray.py`** (`/usr/local/bin/s360-tray`, `~/.config/systemd/user/s360-tray.service`):
+  - Unprivileged GNOME/AppIndicator top-bar icon that reads `/run/s360d/status.json` and displays all AIO, case-fan, CPU, and GPU figures in a live-updating dropdown menu.
+
+## Safety fallbacks
+
+- The S360 controller has **no feed timeout** (if feeding stops, duties freeze at the last fed temperature). On exit or crash, `ExecStopPost=/usr/local/bin/s360d --safe` switches the AIO to mode `4` (constant, pump 100%) and hands the case-fan header back to BIOS automatic control.
+- The `nct6687` kernel driver's 15-second `fan_control_watchdog` automatically restores BIOS fan control even if userspace freezes.
+- Protocol reference: [immortalbob/msi-coreliquid-s360-protocol](https://github.com/immortalbob/msi-coreliquid-s360-protocol). Commands documented as unsafe/reset/flash are never sent.
+
+## Prerequisites (Ubuntu)
+
+```bash
+sudo apt install python3-usb python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
+```
+
+For motherboard case-fan PWM write support on MSI Z790 (NCT6687D), install [`Fred78290/nct6687d`](https://github.com/Fred78290/nct6687d) via DKMS, blacklist `nct6683` (`/etc/modprobe.d/blacklist-nct6683.conf`), and load `nct6687` at boot (`/etc/modules-load.d/nct6687.conf`).
+
+## Install / Update
+
+```bash
+./install.sh
+```
+
+## Configuration
+
+Edit `ExecStart` in `systemd/s360d.service` (then re-run `./install.sh`):
+
+| Flag | Default | Description |
+|---|---|---|
+| `--mode` | `smart` | Firmware AIO curve: `silent`, `balance`, `game`, `default`, `smart` |
+| `--items` | `cpu-temp,cpu-usage,liquid-temp,pump,gpu-temp` | Up to 5 LCD items |
+| `--design` | `3` | Built-in LCD layout (`1`, `2`, `3`) |
+| `--brightness` | `100` | LCD backlight (`0`–`100`) |
+| `--case-pwm` | `3` | `nct6687` PWM channel (`0` to disable) |
+| `--case-liquid` | `33:30,40:100` | Liquid °C → duty % curve |
+| `--case-gpu` | `120:30,400:100` | GPU watts → duty % curve |
+| `--case-min` | `30` | Minimum case-fan duty % |
+| `--case-up` / `--case-down` | `5` / `1` | Max % slew per second up / down |
+
+## Uninstall
+
+```bash
+./uninstall.sh
+```
