@@ -112,15 +112,19 @@ class S360Tray:
         self.items['rad'].set_label(f'Radiator:   {fmt_int(d.get("radiator_rpm"), " RPM")}  ({fmt_int(rad_duty, "%")})')
         self.items['cap'].set_label(f'Cap Fan:   {fmt_int(d.get("pump_cap_rpm"), " RPM")}  ({fmt_int(cap_duty, "%")})')
 
-        driver_map = {'liquid': 'Liquid temp', 'gpu': 'GPU power', 'floor': 'Idle floor'}
-        drv = driver_map.get(d.get('case_driver'), str(d.get('case_driver') or '—'))
-        target = d.get('case_target')
-        self.items['case_speed'].set_label(
-            f'Speed:   {fmt_int(d.get("case_rpm"), " RPM")}  ({fmt_int(case_duty, "%")})'
-        )
-        self.items['case_driver'].set_label(
-            f'Curve:   {drv} (target {fmt_int(target, "%")})'
-        )
+        if case_duty is None:
+            self.items['case_speed'].set_label('Speed:   BIOS / disabled')
+            self.items['case_driver'].set_label('Curve:   —')
+        else:
+            driver_map = {'liquid': 'Liquid temp', 'gpu': 'GPU power', 'floor': 'Idle floor'}
+            drv = driver_map.get(d.get('case_driver'), str(d.get('case_driver') or '—'))
+            target = d.get('case_target')
+            self.items['case_speed'].set_label(
+                f'Speed:   {fmt_int(d.get("case_rpm"), " RPM")}  ({fmt_int(case_duty, "%")})'
+            )
+            self.items['case_driver'].set_label(
+                f'Curve:   {drv} (target {fmt_int(target, "%")})'
+            )
 
         mhz = d.get('cpu_mhz')
         ghz = '—' if mhz is None else f'{mhz / 1000:.1f} GHz'

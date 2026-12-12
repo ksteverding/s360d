@@ -12,8 +12,9 @@ display modes 3/4, controller 01 D0 / D0 FA, anything on controller interface 0.
 The controller has no feed timeout, so on exit (and via ExecStopPost after a crash) this switches the cooler
 to mode 4 (Default: constant, pump 100 %), which does not depend on the feed.
 
-Case fans (motherboard header via the nct6687 driver): duty = max(curve(liquid temperature), curve(GPU power)),
-smoothed. The driver's fan_control_watchdog hands the header back to the BIOS if this daemon stops refreshing it.
+Case fans (motherboard header via hwmon, e.g. nct6687/nct6775/it87): duty = max(curve(liquid temperature),
+curve(GPU power)), smoothed. If the driver exposes fan_control_watchdog (nct6687d), it hands the header back
+to the BIOS automatically if this daemon stops refreshing it.
 """
 import argparse, glob, json, logging, os, select, signal, struct, subprocess, threading, time
 
@@ -52,24 +53,49 @@ def read_int(path):
         return int(f.read().strip())
 
 
+def find_cpu_temp():
+    """Return (hwmon_name, temp_input_path) for Intel (coretemp) or AMD (k10temp/zenpower)."""
+    prefs = (('coretemp', ('package id 0',)), ('k10temp', ('tctl', 'tdie')), ('zenpower', ('tctl', 'tdie')))
+    for name, labels in prefs:
+        d = hwmon(name)
+        if not d:
+            continue
+        for lbl in sorted(glob.glob(f'{d}/temp*_label')):
+            try:
+                with open(lbl) as f:
+                    if f.read().strip().lower() in labels:
+                        inp = lbl[:-6] + '_input'
+                        if os.path.exists(inp):
+                            return name, inp
+            except OSError:
+                pass
+        fallback = f'{d}/temp1_input'
+        if os.path.exists(fallback):
+            return name, fallback
+    return None, None
+
+
 class HostSampler(threading.Thread):
-    """Samples CPU temperature, frequency, usage and NVIDIA GPU values once a second."""
+    """Samples CPU temperature, frequency, usage and NVIDIA/AMD GPU values once a second."""
 
     def __init__(self):
         super().__init__(name='sampler', daemon=True)
-        self.coretemp = hwmon('coretemp')
+        self.cpu_sensor = None
         self.prev_stat = None
         self.has_nvidia = subprocess.run(['which', 'nvidia-smi'], capture_output=True).returncode == 0
+        self.amdgpu = None if self.has_nvidia else hwmon('amdgpu')
 
     def cpu_temp(self):
-        if not self.coretemp:
-            self.coretemp = hwmon('coretemp')
-            if not self.coretemp:
+        if not self.cpu_sensor:
+            name, path = find_cpu_temp()
+            if not path:
                 return None
+            self.cpu_sensor = path
+            log.info('sampler: CPU sensor %s (%s)', path, name)
         try:
-            return read_int(self.coretemp + '/temp1_input') / 1000   # "Package id 0"
+            return read_int(self.cpu_sensor) / 1000
         except OSError:
-            self.coretemp = None
+            self.cpu_sensor = None
             return None
 
     def cpu_usage(self):
@@ -87,16 +113,33 @@ class HostSampler(threading.Thread):
         return round(max(f) / 1000) if f else 0
 
     def gpu(self):
-        if not self.has_nvidia:
-            return {}
-        try:
-            out = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu,utilization.gpu,clocks.mem,power.draw',
-                                  '--format=csv,noheader,nounits', '-i', '0'],
-                                 capture_output=True, text=True, timeout=3).stdout
-            t, u, m, w = (float(x) for x in out.split(','))
-            return {'gpu_temp': int(t), 'gpu_usage': int(u), 'gpu_mem_mhz': int(m), 'gpu_watts': w}
-        except Exception:
-            return {'gpu_watts': None}
+        if self.has_nvidia:
+            try:
+                out = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu,utilization.gpu,clocks.mem,power.draw',
+                                      '--format=csv,noheader,nounits', '-i', '0'],
+                                     capture_output=True, text=True, timeout=3).stdout
+                t, u, m, w = (float(x) for x in out.split(','))
+                return {'gpu_temp': int(t), 'gpu_usage': int(u), 'gpu_mem_mhz': int(m), 'gpu_watts': w}
+            except Exception:
+                return {'gpu_watts': None}
+        if self.amdgpu:
+            out = {}
+            try:
+                out['gpu_temp'] = round(read_int(f'{self.amdgpu}/temp1_input') / 1000)
+            except OSError:
+                pass
+            for pf in ('power1_average', 'power1_input'):
+                try:
+                    out['gpu_watts'] = read_int(f'{self.amdgpu}/{pf}') / 1e6
+                    break
+                except OSError:
+                    pass
+            try:
+                out['gpu_usage'] = read_int(f'{self.amdgpu}/device/gpu_busy_percent')
+            except OSError:
+                pass
+            return out
+        return {}
 
     def run(self):
         while not stop.is_set():
@@ -327,22 +370,28 @@ def interp(pts, x):
 class CaseFans:
     WATCHDOG_S = 15
 
-    def __init__(self, channel):
-        self.dir = hwmon('nct6687')
+    def __init__(self, hwmon_name, channel):
+        self.dir = hwmon(hwmon_name)
         if not self.dir:
-            raise FileNotFoundError('nct6687 hwmon not found')
+            raise FileNotFoundError(f'hwmon {hwmon_name!r} not found')
+        self.name = hwmon_name
         self.ch = channel
         self.manual = False
+        self.has_watchdog = os.path.exists(f'{self.dir}/fan_control_watchdog')
 
     def _w(self, name, value):
         with open(f'{self.dir}/{name}', 'w') as f:
             f.write(str(value))
 
     def rpm(self):
-        return read_int(f'{self.dir}/fan{self.ch}_input')
+        try:
+            return read_int(f'{self.dir}/fan{self.ch}_input')
+        except OSError:
+            return None
 
     def set_duty(self, pct):
-        self._w('fan_control_watchdog', self.WATCHDOG_S)     # refresh the lease first
+        if self.has_watchdog:
+            self._w('fan_control_watchdog', self.WATCHDOG_S)     # refresh the lease first
         if not self.manual:
             self._w(f'pwm{self.ch}_enable', 1)
             self.manual = True
@@ -352,16 +401,19 @@ class CaseFans:
         """Hand the header back to the BIOS curve."""
         self._w(f'pwm{self.ch}_enable', 2)
         self.manual = False
-        self._w('fan_control_watchdog', 0)
+        if self.has_watchdog:
+            self._w('fan_control_watchdog', 0)
 
 
-def case_fan_loop(channel, liquid_curve, gpu_curve, floor, up_rate, down_rate):
-    fans, duty, last_log = None, None, 0
+def case_fan_loop(hwmon_name, channel, liquid_curve, gpu_curve, floor, up_rate, down_rate):
+    fans, duty, last_log, missing_logged = None, None, 0, False
     while not stop.is_set():
         try:
             if fans is None:
-                fans = CaseFans(channel)
-                log.info('case fans: controlling %s/pwm%d', fans.dir, channel)
+                fans = CaseFans(hwmon_name, channel)
+                missing_logged = False
+                log.info('case fans: controlling %s/pwm%d (%s, watchdog=%s)',
+                         fans.dir, channel, hwmon_name, 'yes' if fans.has_watchdog else 'no')
             with stats_lock:
                 liquid, watts = stats.get('liquid_temp'), stats.get('gpu_watts')
                 if time.monotonic() - stats.get('liquid_ts', 0) > 10:
@@ -381,11 +433,19 @@ def case_fan_loop(channel, liquid_curve, gpu_curve, floor, up_rate, down_rate):
                 else:                               # fast up, slow down
                     duty = min(target, duty + up_rate) if target > duty else max(target, duty - down_rate)
                 fans.set_duty(duty)
-                put(case_duty=round(duty), case_target=round(target), case_driver=driver, case_rpm=fans.rpm())
+                rpm = fans.rpm()
+                put(case_duty=round(duty), case_target=round(target), case_driver=driver, case_rpm=rpm)
                 if time.monotonic() - last_log > 300:
                     last_log = time.monotonic()
-                    log.info('case fans: liquid %.1f°C gpu %s W -> %d%% (%d rpm)',
-                             liquid, None if watts is None else round(watts), duty, fans.rpm())
+                    log.info('case fans: liquid %.1f°C gpu %s W -> %d%% (%s rpm)',
+                             liquid, None if watts is None else round(watts), duty, rpm)
+        except FileNotFoundError as e:
+            if not missing_logged:
+                log.warning('case fans: %s (use --case-hwmon or --case-pwm 0 to disable); checking again in 60s', e)
+                missing_logged = True
+            fans = None
+            stop.wait(60)
+            continue
         except OSError as e:
             log.warning('case fans: %s; retrying', e)
             fans = None
@@ -396,7 +456,7 @@ def case_fan_loop(channel, liquid_curve, gpu_curve, floor, up_rate, down_rate):
             fans.release()
             log.info('case fans: handed back to BIOS')
         except OSError as e:
-            log.error('case fans: release failed (watchdog will restore): %s', e)
+            log.error('case fans: release failed: %s', e)
 
 
 def write_status(path):
@@ -424,7 +484,8 @@ def main():
     p.add_argument('--design', type=int, choices=(1, 2, 3), default=3, help='built-in monitor page design')
     p.add_argument('--brightness', type=int, default=100, help='LCD backlight 0-100')
     p.add_argument('--no-lcd', action='store_true')
-    p.add_argument('--case-pwm', type=int, default=3, help='nct6687 pwm channel of the case fans (0 = off)')
+    p.add_argument('--case-hwmon', default='nct6687', help='hwmon driver name for case fans (e.g. nct6687, nct6775, it87)')
+    p.add_argument('--case-pwm', type=int, default=3, help='hwmon pwm channel of the case fans (0 = off)')
     p.add_argument('--case-liquid', default='33:30,40:100', help='liquid °C:duty%% points')
     p.add_argument('--case-gpu', default='120:30,400:100', help='GPU watts:duty%% points')
     p.add_argument('--case-min', type=float, default=30, help='case fan floor %%')
@@ -439,8 +500,10 @@ def main():
     if a.safe:
         if a.case_pwm:
             try:
-                CaseFans(a.case_pwm).release()
+                CaseFans(a.case_hwmon, a.case_pwm).release()
                 log.info('case fans handed back to BIOS')
+            except FileNotFoundError:
+                pass
             except OSError as e:
                 log.error('case fans: %s', e)
         c = Cooler(); c.set_mode(SAFE_MODE); c.close()
@@ -459,7 +522,8 @@ def main():
         threads.append(threading.Thread(target=lcd_loop, args=(items, a.design, a.brightness), name='lcd'))
     if a.case_pwm:
         threads.append(threading.Thread(target=case_fan_loop, name='case', args=(
-            a.case_pwm, parse_curve(a.case_liquid), parse_curve(a.case_gpu), a.case_min, a.case_up, a.case_down)))
+            a.case_hwmon, a.case_pwm, parse_curve(a.case_liquid), parse_curve(a.case_gpu),
+            a.case_min, a.case_up, a.case_down)))
     for t in threads:
         t.start()
     while not stop.is_set():

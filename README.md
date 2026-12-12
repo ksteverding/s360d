@@ -14,7 +14,17 @@ As far as we know, MSI does not provide a native Linux driver, LCD controller, o
 - **`s360d.py`** (`/usr/local/bin/s360d`, `s360d.service`):
   - **AIO Controller (`0DB0:6A05`, `hidraw`)**: sets the firmware fan curve (`smart` by default), feeds live CPU package temperature every second, and reads pump/radiator/cap-fan RPM and liquid temperature.
   - **2.4" LCD (`0DB0:9BA6`, `libusb`)**: drives the built-in hardware monitor page with live CPU, GPU, liquid, and pump telemetry plus clock sync.
-  - **Case Fans (`nct6687` hwmon)**: drives motherboard PWM header `pwm3` from `max(curve(liquid °C), curve(GPU watts))` with fast ramp-up (`5%/s`) and smooth ramp-down (`1%/s`).
+  - **Case Fans (optional, Linux `hwmon`)**: drives a motherboard PWM header (default `nct6687` / `pwm3`) from `max(curve(liquid °C), curve(GPU watts))` with fast ramp-up (`5%/s`) and smooth ramp-down (`1%/s`).
+
+## Compatibility
+
+| Component | Support | Notes |
+|---|---|---|
+| **AIO & 2.4" LCD** | Any motherboard | Connects directly over USB (`0DB0:6A05` & `0DB0:9BA6`). Tested on controller FW `0x04` and LCD FW `27`. |
+| **CPU** | Intel & AMD | Auto-detects Intel (`coretemp`) and AMD Ryzen (`k10temp`, `zenpower`). |
+| **GPU** | NVIDIA & AMD | Uses `nvidia-smi` for NVIDIA or `amdgpu` hwmon for AMD. On other GPUs, GPU metrics are omitted gracefully. |
+| **Case Fans** | Any writable `hwmon` PWM chip | Defaults to `--case-hwmon nct6687 --case-pwm 3` (MSI Z790). On other boards, point `--case-hwmon` / `--case-pwm` at your Super I/O driver (e.g. `nct6775`, `it87`), or pass `--case-pwm 0` to keep case fans on BIOS control. |
+| **Top-Bar Widget** | GNOME / Ubuntu (AppIndicator) | Requires `ubuntu-appindicators` (enabled by default on Ubuntu) or any `StatusNotifierItem`-compatible panel. |
   - **Telemetry export**: writes atomic JSON snapshots every second to `/run/s360d/status.json` (tmpfs).
 - **`s360-tray.py`** (`/usr/local/bin/s360-tray`, `~/.config/systemd/user/s360-tray.service`):
   - Unprivileged GNOME/AppIndicator top-bar icon that reads `/run/s360d/status.json` and displays all AIO, case-fan, CPU, and GPU figures in a live-updating dropdown menu.
@@ -49,7 +59,8 @@ Edit `ExecStart` in `systemd/s360d.service` (then re-run `./install.sh`):
 | `--items` | `cpu-temp,cpu-usage,liquid-temp,pump,gpu-temp` | Up to 5 LCD items |
 | `--design` | `3` | Built-in LCD layout (`1`, `2`, `3`) |
 | `--brightness` | `100` | LCD backlight (`0`–`100`) |
-| `--case-pwm` | `3` | `nct6687` PWM channel (`0` to disable) |
+| `--case-hwmon` | `nct6687` | `hwmon` driver name for case fans (e.g. `nct6687`, `nct6775`, `it87`) |
+| `--case-pwm` | `3` | `hwmon` PWM channel (`0` to disable case-fan control) |
 | `--case-liquid` | `33:30,40:100` | Liquid °C → duty % curve |
 | `--case-gpu` | `120:30,400:100` | GPU watts → duty % curve |
 | `--case-min` | `30` | Minimum case-fan duty % |

@@ -8,7 +8,8 @@ RuntimeDirectory=s360d
 RuntimeDirectoryMode=0755
 # Options: --mode silent|balance|game|smart  --items cpu-temp,cpu-usage,liquid-temp,pump,gpu-temp
 #          --design 1|2|3  --brightness 0-100  --no-lcd
-#          --case-pwm 3 (0=off)  --case-liquid 33:30,40:100  --case-gpu 120:30,400:100
+#          --case-hwmon nct6687  --case-pwm 3 (0=off)
+#          --case-liquid 33:30,40:100  --case-gpu 120:30,400:100
 #          --case-min 30  --case-up 5  --case-down 1          (see: s360d --help)
 ExecStart=/usr/local/bin/s360d --mode smart
 # Safety fallback: pump 100 % on AIO (no feed timeout) and return case fans to BIOS.
